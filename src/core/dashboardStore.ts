@@ -22,6 +22,8 @@ export interface BalanceEntry {
   balance: number;
   currency: string;
   fetched_at: string;
+  available?: number | null;
+  granted?: number | null;
 }
 
 const accounts = ref<AccountRow[]>([]);
@@ -95,7 +97,25 @@ export async function loadData(): Promise<void> {
       balance: lb.balance,
       currency: lb.currency,
       fetched_at: lb.fetched_at,
+      available: lb.available,
+      granted: lb.granted,
     };
+  }
+  // 实时今日花费取最新快照里的预算窗口读数，不再依赖可能滞后的 daily_usage。
+  // 优先 granted（info.spend）；没有时用 available - balance。
+  const liveSpendByAccount: Record<number, number> = {};
+  for (const lb of lbs) {
+    let spend: number | null = null;
+    if (lb.granted !== null && Number.isFinite(lb.granted)) {
+      spend = Math.max(0, lb.granted);
+    } else if (
+      lb.available !== null &&
+      Number.isFinite(lb.available) &&
+      Number.isFinite(lb.balance)
+    ) {
+      spend = Math.max(0, lb.available - lb.balance);
+    }
+    if (spend !== null) liveSpendByAccount[lb.account_id] = spend;
   }
   // 聚合平台余额推算：充值余额 - 累计估算消耗
   for (const acc of accounts.value) {
@@ -148,17 +168,35 @@ export async function loadData(): Promise<void> {
       cost_estimated: u.cost_estimated,
     };
   }
+  // daily_usage 的金额可能因为历史负数采样而停更；实时面板和菜单栏统一改用
+  // 最新快照里的本地预算窗口读数。历史表仍只读 gateway_daily_usage。
+  for (const [idStr, live] of Object.entries(liveSpendByAccount)) {
+    const id = Number(idStr);
+    const cur = accMap[id] ?? {
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_hit_tokens: 0,
+      cost: 0,
+      cost_estimated: 0,
+    };
+    const oldCost = cur.cost;
+    const oldEst = cur.cost_estimated;
+    cur.cost = live;
+    cur.cost_estimated = 0;
+    accMap[id] = cur;
+    today.value.cost += live - oldCost;
+    today.value.cost_estimated = Math.max(0, today.value.cost_estimated - oldEst);
+  }
   // 自定义日额度网关（USTC/LiteLLM）：卡片显示「日额度 - 当日真实消耗」。
-  // /key/info 的 spend 在 reset 时可能变成负数或带结转，不能直接当余额/今日用量；
-  // 今日真实消耗来自 tokenSync 写入的 daily_usage（source=gateway）。
   for (const acc of accounts.value) {
     const limit = Number(getCustomConfig(acc.provider_id)?.dailyLimit);
     const cur = map[acc.id];
     if (!Number.isFinite(limit) || limit <= 0 || !cur) continue;
+    const live = liveSpendByAccount[acc.id];
     const usage = accMap[acc.id];
     cur.balance = Math.max(
       0,
-      limit - displayCost(usage?.cost ?? 0, usage?.cost_estimated ?? 0)
+      live !== undefined ? limit - live : limit - displayCost(usage?.cost ?? 0, usage?.cost_estimated ?? 0)
     );
   }
   balances.value = map;

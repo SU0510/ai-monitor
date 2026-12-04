@@ -149,6 +149,17 @@ export async function syncCostFromWindowSpend(): Promise<void> {
 
     for (const [accountId, samples] of samplesByAcc) {
       const costs = dailyCostFromWindowSpend(samples);
+      // 历史里只要出现过负数，dailyCostFromWindowSpend 会整轮放弃；实时面板仍需今天。
+      // 今天的预算窗口最后一条采样就是本地今日累计消耗，直接补进结果。
+      const now = new Date();
+      const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+        now.getDate()
+      ).padStart(2, "0")}`;
+      const todaySamples = samples.filter((s) => s.day === todayKey);
+      if (todaySamples.length > 0) {
+        const live = todaySamples[todaySamples.length - 1].spend;
+        if (Number.isFinite(live) && live >= 0) costs.set(todayKey, live);
+      }
       if (costs.size === 0) continue;
       const existing = new Map<string, { cost: number; source: string }>();
       const cur = await d.select<{ date: string; cost: number; source: string }[]>(

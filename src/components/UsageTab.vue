@@ -3,9 +3,6 @@ import { computed, ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  listAccounts,
-  latestBalances,
-  todayUsageByAccount,
   listRecentGatewayUsage,
   gatewayMonthlySummary,
   usageByModel,
@@ -13,7 +10,15 @@ import {
   type MonthlyUsageRow,
   type ModelUsageRow,
 } from "../core/db";
-import { fmt, displayCost, showToast } from "../core/dashboardStore";
+import {
+  accounts,
+  balances,
+  todayByAccount,
+  totalBalance as storeTotalBalance,
+  fmt,
+  displayCost,
+  showToast,
+} from "../core/dashboardStore";
 import { cacheHitRate, fmtRate } from "../core/usageStats";
 import UsageHeatmap from "./UsageHeatmap.vue";
 
@@ -30,12 +35,24 @@ interface RealtimeAccount {
   todayCost: number;
 }
 
-const realtime = ref<RealtimeAccount[]>([]);
 const recentUsage = ref<RecentGatewayUsageRow[]>([]);
 const monthly = ref<MonthlyUsageRow[]>([]);
 const modelRank = ref<ModelUsageRow[]>([]);
 const exporting = ref(false);
-const totalBalance = computed(() => realtime.value.reduce((s, a) => s + a.balance, 0));
+const realtime = computed<RealtimeAccount[]>(() =>
+  accounts.value.map((a) => {
+    const b = balances.value[a.id];
+    const u = todayByAccount.value[a.id];
+    return {
+      id: a.id,
+      name: a.name,
+      balance: b?.balance ?? 0,
+      currency: b?.currency ?? "USD",
+      todayCost: u ? displayCost(u.cost, u.cost_estimated) : 0,
+    };
+  })
+);
+const totalBalance = storeTotalBalance;
 const totalTodayCost = computed(() => realtime.value.reduce((s, a) => s + a.todayCost, 0));
 
 function fmtTok(n: number): string {
@@ -58,26 +75,7 @@ function isCurrentMonth(month: string): boolean {
 }
 
 async function loadUsage(): Promise<void> {
-  const [accounts, balances, todayByAccount, recent] = await Promise.all([
-    listAccounts(),
-    latestBalances(),
-    todayUsageByAccount(),
-    listRecentGatewayUsage(7),
-  ]);
-  const balanceByAccount = new Map(balances.map((b) => [b.account_id, b]));
-  const todayByAccountMap = new Map(todayByAccount.map((u) => [u.account_id, u]));
-  realtime.value = accounts.map((a) => {
-    const b = balanceByAccount.get(a.id);
-    const u = todayByAccountMap.get(a.id);
-    return {
-      id: a.id,
-      name: a.name,
-      balance: b?.balance ?? 0,
-      currency: b?.currency ?? "USD",
-      todayCost: u ? displayCost(u.cost, u.cost_estimated) : 0,
-    };
-  });
-  recentUsage.value = recent;
+  recentUsage.value = await listRecentGatewayUsage(7);
   monthly.value = await gatewayMonthlySummary(6);
   modelRank.value = await usageByModel(30, 10);
 }

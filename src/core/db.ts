@@ -244,11 +244,27 @@ export async function saveBalanceSnapshot(accountId: number, info: BalanceInfo):
 
 /** 每个账户的最新余额 */
 export async function latestBalances(): Promise<
-  { account_id: number; balance: number; currency: string; fetched_at: string }[]
+  {
+    account_id: number;
+    balance: number;
+    currency: string;
+    fetched_at: string;
+    available: number | null;
+    granted: number | null;
+  }[]
 > {
   const d = getDb();
-  return d.select<{ account_id: number; balance: number; currency: string; fetched_at: string }[]>(
-    `SELECT s.account_id, s.balance, s.currency, s.fetched_at
+  return d.select<
+    {
+      account_id: number;
+      balance: number;
+      currency: string;
+      fetched_at: string;
+      available: number | null;
+      granted: number | null;
+    }[]
+  >(
+    `SELECT s.account_id, s.balance, s.currency, s.fetched_at, s.available, s.granted
      FROM balance_snapshots s
      INNER JOIN (
        SELECT account_id, MAX(id) AS max_id
