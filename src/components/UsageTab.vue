@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { computed, ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  listRecentUsage,
-  monthlyUsageSummary,
+  listAccounts,
+  latestBalances,
+  todayUsageByAccount,
+  listRecentGatewayUsage,
+  gatewayMonthlySummary,
   usageByModel,
-  type RecentUsageRow,
+  type RecentGatewayUsageRow,
   type MonthlyUsageRow,
   type ModelUsageRow,
 } from "../core/db";
-import { today, fmt, displayCost, showToast } from "../core/dashboardStore";
+import { fmt, displayCost, showToast } from "../core/dashboardStore";
 import { cacheHitRate, fmtRate } from "../core/usageStats";
 import UsageHeatmap from "./UsageHeatmap.vue";
 
@@ -19,10 +22,21 @@ const { t } = useI18n();
 /** 热力图覆盖的自然月数量（整年 ≈ 53 列，正好铺满加宽后的面板） */
 const HEATMAP_MONTHS = 12;
 
-const recentUsage = ref<RecentUsageRow[]>([]);
+interface RealtimeAccount {
+  id: number;
+  name: string;
+  balance: number;
+  currency: string;
+  todayCost: number;
+}
+
+const realtime = ref<RealtimeAccount[]>([]);
+const recentUsage = ref<RecentGatewayUsageRow[]>([]);
 const monthly = ref<MonthlyUsageRow[]>([]);
 const modelRank = ref<ModelUsageRow[]>([]);
 const exporting = ref(false);
+const totalBalance = computed(() => realtime.value.reduce((s, a) => s + a.balance, 0));
+const totalTodayCost = computed(() => realtime.value.reduce((s, a) => s + a.todayCost, 0));
 
 function fmtTok(n: number): string {
   return n.toLocaleString("zh-CN");
@@ -37,21 +51,6 @@ function rateText(inputTokens: number, cacheHitTokens: number): string {
   return inputTokens > 0 ? fmtRate(cacheHitRate(inputTokens, cacheHitTokens)) : "—";
 }
 
-/** 来源标签：manual=手动记账，proxy=本地代理，balance=余额差值，budget=预算窗口，gateway=网关同步 */
-function sourceLabel(source: string): string {
-  const key =
-    source === "manual"
-      ? "manual"
-      : source === "balance"
-        ? "balance"
-        : source === "budget"
-          ? "budget"
-          : source === "gateway"
-            ? "gateway"
-            : "proxy";
-  return t(`dashboard.${key}`);
-}
-
 function isCurrentMonth(month: string): boolean {
   const d = new Date();
   const cur = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
@@ -59,8 +58,27 @@ function isCurrentMonth(month: string): boolean {
 }
 
 async function loadUsage(): Promise<void> {
-  recentUsage.value = await listRecentUsage(7);
-  monthly.value = await monthlyUsageSummary(6);
+  const [accounts, balances, todayByAccount, recent] = await Promise.all([
+    listAccounts(),
+    latestBalances(),
+    todayUsageByAccount(),
+    listRecentGatewayUsage(7),
+  ]);
+  const balanceByAccount = new Map(balances.map((b) => [b.account_id, b]));
+  const todayByAccountMap = new Map(todayByAccount.map((u) => [u.account_id, u]));
+  realtime.value = accounts.map((a) => {
+    const b = balanceByAccount.get(a.id);
+    const u = todayByAccountMap.get(a.id);
+    return {
+      id: a.id,
+      name: a.name,
+      balance: b?.balance ?? 0,
+      currency: b?.currency ?? "USD",
+      todayCost: u ? displayCost(u.cost, u.cost_estimated) : 0,
+    };
+  });
+  recentUsage.value = recent;
+  monthly.value = await gatewayMonthlySummary(6);
   modelRank.value = await usageByModel(30, 10);
 }
 
@@ -69,22 +87,21 @@ function exportCsv(): void {
     if (exporting.value) return;
     exporting.value = true;
     try {
-      const rows = await listRecentUsage(90);
+      const rows = await listRecentGatewayUsage(90);
       const esc = (s: string | number) => `"${String(s).replace(/"/g, '""')}"`;
       const lines = [
         [
-          "date",
+          "utc_date",
           "account",
           "input_tokens",
           "output_tokens",
           "cache_hit_tokens",
           "cache_hit_rate",
           "cost",
-          "source",
         ].join(","),
         ...rows.map(
           (r) =>
-            `${esc(r.date)},${esc(r.account_name)},${r.input_tokens},${r.output_tokens},${r.cache_hit_tokens},${cacheHitRate(r.input_tokens, r.cache_hit_tokens).toFixed(4)},${r.cost},${esc(r.source)}`
+            `${esc(r.date)},${esc(r.account_name)},${r.input_tokens},${r.output_tokens},${r.cache_hit_tokens},${cacheHitRate(r.input_tokens, r.cache_hit_tokens).toFixed(4)},${r.cost}`
         ),
       ];
       const path = await invoke<string>("export_usage_csv", { csv: lines.join("\n") });
@@ -104,36 +121,37 @@ onMounted(loadUsage);
   <div>
     <div class="panel">
       <div class="panel-head">
-        <h3>{{ t("dashboard.todayUsage") }}</h3>
-        <button class="btn" :disabled="exporting" @click="exportCsv">
-          {{ t("dashboard.exportCsv") }}
-        </button>
+        <h3>{{ t("dashboard.realtimeTitle") }}</h3>
+        <span class="utc-tag">{{ t("dashboard.localDay") }}</span>
       </div>
       <div class="usage-grid">
-        <div class="usage-item" :title="t('dashboard.inputTokensInclCache')">
-          <div class="usage-label">{{ t("dashboard.inputTokens") }}</div>
-          <div class="usage-value">{{ fmtTok(today.input_tokens) }}</div>
+        <div class="usage-item">
+          <div class="usage-label">{{ t("dashboard.totalBalance") }}</div>
+          <div class="usage-value">${{ fmt(totalBalance) }}</div>
         </div>
         <div class="usage-item">
-          <div class="usage-label">{{ t("dashboard.outputTokens") }}</div>
-          <div class="usage-value">{{ fmtTok(today.output_tokens) }}</div>
-        </div>
-        <div class="usage-item" :title="t('dashboard.inputTokensInclCache')">
-          <div class="usage-label">{{ t("dashboard.cacheHit") }}</div>
-          <div class="usage-value">{{ fmtTok(today.cache_hit_tokens) }}</div>
-        </div>
-        <div class="usage-item">
-          <div class="usage-label">{{ t("dashboard.cacheHitRate") }}</div>
-          <div class="usage-value">
-            {{ rateText(today.input_tokens, today.cache_hit_tokens) }}
-          </div>
-        </div>
-        <div class="usage-item">
-          <div class="usage-label">{{ t("dashboard.estimatedCost") }}</div>
-          <div class="usage-value">${{ fmt(displayCost(today.cost, today.cost_estimated)) }}</div>
+          <div class="usage-label">{{ t("dashboard.todaySpent") }}</div>
+          <div class="usage-value">${{ fmt(totalTodayCost) }}</div>
         </div>
       </div>
-      <p class="hint">{{ t("dashboard.usageAuto") }}</p>
+      <div v-if="realtime.length === 0" class="empty-tip">{{ t("dashboard.noUsage") }}</div>
+      <table v-else class="usage-table realtime-table">
+        <thead>
+          <tr>
+            <th>{{ t("dashboard.account") }}</th>
+            <th>{{ t("dashboard.accountBalance") }}</th>
+            <th>{{ t("dashboard.todaySpent") }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="a in realtime" :key="a.id">
+            <td>{{ a.name }}</td>
+            <td>{{ fmt(a.balance) }} {{ a.currency }}</td>
+            <td>${{ fmt(a.todayCost) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="hint">{{ t("dashboard.realtimeHint") }}</p>
     </div>
 
     <div class="panel">
@@ -192,31 +210,35 @@ onMounted(loadUsage);
     </div>
 
     <div class="panel">
-      <h3>{{ t("dashboard.recent7") }}</h3>
+      <div class="panel-head">
+        <h3>{{ t("dashboard.recent7Utc") }}</h3>
+        <button class="btn" :disabled="exporting" @click="exportCsv">
+          {{ t("dashboard.exportCsv") }}
+        </button>
+      </div>
+      <p class="hint">{{ t("dashboard.historyUtcHint") }}</p>
       <div v-if="recentUsage.length === 0" class="empty-tip">{{ t("dashboard.noUsage") }}</div>
       <table v-else class="usage-table">
         <thead>
           <tr>
-            <th>{{ t("dashboard.date") }}</th>
+            <th>{{ t("dashboard.utcDate") }}</th>
             <th>{{ t("dashboard.account") }}</th>
             <th>{{ t("dashboard.input") }}</th>
             <th>{{ t("dashboard.output") }}</th>
             <th>{{ t("dashboard.cacheHit") }}</th>
             <th>{{ t("dashboard.cacheHitRate") }}</th>
             <th>{{ t("dashboard.cost") }}</th>
-            <th>{{ t("dashboard.source") }}</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="u in recentUsage" :key="u.id">
-            <td>{{ u.date }}</td>
+          <tr v-for="u in recentUsage" :key="`${u.account_id}-${u.date}`">
+            <td>{{ u.date }} <span class="utc-tag">UTC</span></td>
             <td>{{ u.account_name }}</td>
             <td>{{ fmtTok(u.input_tokens) }}</td>
             <td>{{ fmtTok(u.output_tokens) }}</td>
             <td>{{ fmtTok(u.cache_hit_tokens) }}</td>
             <td>{{ rateText(u.input_tokens, u.cache_hit_tokens) }}</td>
             <td>${{ fmt(u.cost) }}</td>
-            <td>{{ sourceLabel(u.source) }}</td>
           </tr>
         </tbody>
       </table>
@@ -295,10 +317,22 @@ onMounted(loadUsage);
 }
 
 .usage-grid {
-  /* 卡片数量会变（输入/输出/缓存命中/命中率/费用），交给 auto-fit 自己铺 */
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 12px;
+}
+.realtime-table {
+  margin-top: 12px;
+}
+.utc-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: 999px;
+  color: var(--c-text-faint);
+  font-size: 10px;
+  line-height: 1.6;
+  vertical-align: middle;
 }
 .usage-item {
   background: var(--c-panel);

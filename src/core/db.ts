@@ -61,6 +61,20 @@ CREATE TABLE IF NOT EXISTS daily_usage (
   UNIQUE(account_id, date)
 );
 
+CREATE TABLE IF NOT EXISTS gateway_daily_usage (
+  account_id INTEGER NOT NULL,
+  gateway_date TEXT NOT NULL,
+  input_tokens INTEGER DEFAULT 0,
+  output_tokens INTEGER DEFAULT 0,
+  cache_hit_tokens INTEGER DEFAULT 0,
+  spend REAL DEFAULT 0,
+  api_requests INTEGER DEFAULT 0,
+  total_tokens INTEGER DEFAULT 0,
+  raw_json TEXT NOT NULL,
+  fetched_at TEXT DEFAULT (datetime('now', 'localtime')),
+  PRIMARY KEY (account_id, gateway_date)
+);
+
 CREATE TABLE IF NOT EXISTS usage_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   account_id INTEGER NOT NULL,
@@ -192,6 +206,7 @@ export async function deleteAccount(id: number): Promise<void> {
   await d.execute("DELETE FROM accounts WHERE id = $1", [id]);
   await d.execute("DELETE FROM balance_snapshots WHERE account_id = $1", [id]);
   await d.execute("DELETE FROM daily_usage WHERE account_id = $1", [id]);
+  await d.execute("DELETE FROM gateway_daily_usage WHERE account_id = $1", [id]);
   await d.execute("DELETE FROM quota_snapshots WHERE account_id = $1", [id]);
   // 代理记账写的事件也带 account_id：不删的话删掉账户后这些用量会一直留在库里，
   // 「模型用量排行」是直接聚合 usage_events 的，会继续把这些已删账户的量算进去。
@@ -538,6 +553,85 @@ export async function listRecentUsage(days = 7): Promise<RecentUsageRow[]> {
   );
 }
 
+// ---------------- 网关逐日原始历史（UTC 日） ----------------
+
+export interface GatewayDailyInput {
+  date: string;
+  input: number;
+  output: number;
+  cacheHit: number;
+  spend: number;
+  apiRequests: number;
+  totalTokens: number;
+  rawJson: string;
+}
+
+/** 原样保存网关逐日接口的结果；历史表只读这张表，不跟本地费用混写。 */
+export async function saveGatewayDailyUsage(
+  accountId: number,
+  rows: readonly GatewayDailyInput[]
+): Promise<void> {
+  const d = getDb();
+  for (const r of rows) {
+    await d.execute(
+      `INSERT INTO gateway_daily_usage
+         (account_id, gateway_date, input_tokens, output_tokens, cache_hit_tokens,
+          spend, api_requests, total_tokens, raw_json, fetched_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, datetime('now','localtime'))
+       ON CONFLICT(account_id, gateway_date) DO UPDATE SET
+         input_tokens = excluded.input_tokens,
+         output_tokens = excluded.output_tokens,
+         cache_hit_tokens = excluded.cache_hit_tokens,
+         spend = excluded.spend,
+         api_requests = excluded.api_requests,
+         total_tokens = excluded.total_tokens,
+         raw_json = excluded.raw_json,
+         fetched_at = excluded.fetched_at`,
+      [
+        accountId,
+        r.date,
+        r.input,
+        r.output,
+        r.cacheHit,
+        r.spend,
+        r.apiRequests,
+        r.totalTokens,
+        r.rawJson,
+      ]
+    );
+  }
+}
+
+export interface RecentGatewayUsageRow {
+  account_id: number;
+  date: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_hit_tokens: number;
+  cost: number;
+  account_name: string;
+  provider_id: string;
+}
+
+/**
+ * 最近 N 个“已结束”的 UTC 日（不含当前 UTC 日）。
+ * 当前 UTC 日还没过完，放在历史表里会被当成完整一天，所以从历史区排除。
+ */
+export async function listRecentGatewayUsage(days = 7): Promise<RecentGatewayUsageRow[]> {
+  const d = getDb();
+  return d.select<RecentGatewayUsageRow[]>(
+    `SELECT g.account_id, g.gateway_date AS date,
+            g.input_tokens, g.output_tokens, g.cache_hit_tokens,
+            g.spend AS cost, a.name AS account_name, a.provider_id
+     FROM gateway_daily_usage g
+     INNER JOIN accounts a ON g.account_id = a.id
+     WHERE g.gateway_date >= date('now', $1)
+       AND g.gateway_date < date('now')
+     ORDER BY g.gateway_date DESC, g.account_id ASC`,
+    [`-${days} days`]
+  );
+}
+
 // ---------------- 日粒度热力图 ----------------
 
 /** 单日全账户合计（供日历热力图使用；只返回有记录的日期） */
@@ -569,6 +663,26 @@ export async function dailyTotals(months = 6): Promise<DailyTotalRow[]> {
   );
 }
 
+/** 热力图用的网关 UTC 日合计；只统计已结束的 UTC 日。 */
+export async function gatewayDailyTotals(months = 6): Promise<DailyTotalRow[]> {
+  const d = getDb();
+  return d.select<DailyTotalRow[]>(
+    `SELECT gateway_date AS date,
+            COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+            COALESCE(SUM(spend), 0) AS cost,
+            0 AS cost_estimated,
+            COUNT(DISTINCT account_id) AS accounts
+     FROM gateway_daily_usage
+     WHERE gateway_date >= date('now', $1)
+       AND gateway_date < date('now')
+     GROUP BY gateway_date
+     ORDER BY gateway_date ASC`,
+    [`-${Math.max(1, months) * 31 + 7} days`]
+  );
+}
+
 // ---------------- 月度账单 & 模型排行 ----------------
 
 /** 最近 N 个月的月度汇总（费用取权威值 cost，token 为合计） */
@@ -594,6 +708,26 @@ export async function monthlyUsageSummary(months = 6): Promise<MonthlyUsageRow[]
             COUNT(DISTINCT date) AS days
      FROM daily_usage
      WHERE date >= date('now', 'localtime', $1)
+     GROUP BY month
+     ORDER BY month ASC`,
+    [`-${Math.max(1, months) * 30} days`]
+  );
+}
+
+/** 月度账单的网关 UTC 口径；只统计已结束的 UTC 日。 */
+export async function gatewayMonthlySummary(months = 6): Promise<MonthlyUsageRow[]> {
+  const d = getDb();
+  return d.select<MonthlyUsageRow[]>(
+    `SELECT substr(gateway_date, 1, 7) AS month,
+            COALESCE(SUM(spend), 0) AS cost,
+            0 AS cost_estimated,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+            COUNT(DISTINCT gateway_date) AS days
+     FROM gateway_daily_usage
+     WHERE gateway_date >= date('now', $1)
+       AND gateway_date < date('now')
      GROUP BY month
      ORDER BY month ASC`,
     [`-${Math.max(1, months) * 30} days`]

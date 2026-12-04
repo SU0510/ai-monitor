@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { dailyTotals, initDb } from "../core/db";
+import { gatewayDailyTotals, initDb } from "../core/db";
 import { displayCost, fmt } from "../core/dashboardStore";
 import { buildHeatmapCells, monthLabels, weekdayLabels } from "../core/heatmap";
 import { cacheHitRate, fmtRate } from "../core/usageStats";
@@ -84,7 +84,7 @@ function tipDate(date: string): string {
 }
 
 async function load(): Promise<void> {
-  const rows = await dailyTotals(props.months);
+  const rows = await gatewayDailyTotals(props.months);
   const m = new Map<
     string,
     { tokens: number; inputTokens: number; cacheHit: number; cost: number; costEstimated: number }

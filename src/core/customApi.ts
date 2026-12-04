@@ -116,6 +116,12 @@ export interface TokenSyncConfig {
    */
   costField?: string;
   /**
+   * 只写入 gateway_daily_usage 原始历史表的金额字段。
+   * 与 costField 分开：本地 daily_usage 的金额可以保持预算窗口口径，
+   * 同时把网关 UTC 日的原始 spend 存下来供历史区展示。
+   */
+  archiveCostField?: string;
+  /**
    * 每页条数。此类接口按页返回，**不传 page_size 只会拿到第一页** ——
    * 79 天的历史会看起来只有最近 7 天。默认 1000（实测一次即可取回全部历史）。
    */
@@ -214,6 +220,7 @@ export function litellmTokenSyncDefaults(): TokenSyncConfig {
     outputField: "completion_tokens",
     cacheReadField: "cache_read_input_tokens",
     costField: "spend",
+    archiveCostField: "spend",
     pageSize: 1000,
     maxPages: 20,
   };

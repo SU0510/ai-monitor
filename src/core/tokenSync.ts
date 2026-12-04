@@ -20,7 +20,7 @@ import {
   type CustomApiConfig,
   type TokenSyncConfig,
 } from "./customApi";
-import { setDailyUsage } from "./db";
+import { saveGatewayDailyUsage, setDailyUsage } from "./db";
 
 export interface DailyTokenRow {
   /** YYYY-MM-DD */
@@ -83,6 +83,57 @@ export function mergeDailyPages(cfg: TokenSyncConfig, pages: readonly unknown[])
   const byDate = new Map<string, DailyTokenRow>();
   for (const p of pages) {
     for (const r of parseDailyActivity(cfg, p)) byDate.set(r.date, r);
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export interface GatewayDailyRow extends DailyTokenRow {
+  spend: number;
+  apiRequests: number;
+  totalTokens: number;
+  rawJson: string;
+}
+
+/**
+ * 原始历史表需要网关当日 spend、请求数和完整 JSON；这些字段不参与
+ * daily_usage 的金额写入，避免 UTC 金额覆盖本地日金额。
+ */
+export function parseGatewayDailyRows(
+  cfg: TokenSyncConfig,
+  resp: unknown
+): GatewayDailyRow[] {
+  const list = getByPath(resp, cfg.listPath) ?? resp;
+  if (!Array.isArray(list)) return [];
+  const out: GatewayDailyRow[] = [];
+  const spendField = cfg.archiveCostField ?? cfg.costField;
+  for (const item of list) {
+    const dateRaw = getByPath(item, cfg.dateField);
+    const date = typeof dateRaw === "string" ? dateRaw.slice(0, 10) : "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const metrics = cfg.metricsPath ? getByPath(item, cfg.metricsPath) : item;
+    const spend = spendField ? toNumber(getByPath(metrics, spendField)) : undefined;
+    out.push({
+      date,
+      input: toNumber(getByPath(metrics, cfg.inputField)) ?? 0,
+      output: toNumber(getByPath(metrics, cfg.outputField)) ?? 0,
+      cacheHit: cfg.cacheReadField ? (toNumber(getByPath(metrics, cfg.cacheReadField)) ?? 0) : 0,
+      spend: spend !== undefined && Number.isFinite(spend) ? spend : 0,
+      apiRequests: toNumber(getByPath(metrics, "api_requests")) ?? 0,
+      totalTokens: toNumber(getByPath(metrics, "total_tokens")) ?? 0,
+      rawJson: JSON.stringify(item),
+    });
+  }
+  return out;
+}
+
+/** 多页原始日数据按日期合并，后出现的页覆盖旧值 */
+export function mergeGatewayDailyRows(
+  cfg: TokenSyncConfig,
+  pages: readonly unknown[]
+): GatewayDailyRow[] {
+  const byDate = new Map<string, GatewayDailyRow>();
+  for (const p of pages) {
+    for (const r of parseGatewayDailyRows(cfg, p)) byDate.set(r.date, r);
   }
   return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -183,6 +234,12 @@ export async function syncTokensForAccount(
   }
 
   const rows = mergeDailyPages(ts, pages);
+  try {
+    await saveGatewayDailyUsage(accountId, mergeGatewayDailyRows(ts, pages));
+  } catch (e) {
+    // 历史原始表写入失败不应拖垮 token / 余额同步。
+    console.error(`网关原始历史写入失败（account ${accountId}）`, e);
+  }
   const sum: TokenSyncResult = { days: 0, input: 0, output: 0, cacheHit: 0, cost: 0, start, end };
   for (const r of rows) {
     await setDailyUsage(accountId, r.date, {
