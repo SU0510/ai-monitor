@@ -6,6 +6,7 @@ import {
   listRecentGatewayUsage,
   gatewayMonthlySummary,
   usageByModel,
+  getSetting,
   type RecentGatewayUsageRow,
   type MonthlyUsageRow,
   type ModelUsageRow,
@@ -39,6 +40,7 @@ const recentUsage = ref<RecentGatewayUsageRow[]>([]);
 const monthly = ref<MonthlyUsageRow[]>([]);
 const modelRank = ref<ModelUsageRow[]>([]);
 const exporting = ref(false);
+const tokenSyncError = ref("");
 const realtime = computed<RealtimeAccount[]>(() =>
   accounts.value.map((a) => {
     const b = balances.value[a.id];
@@ -78,6 +80,7 @@ async function loadUsage(): Promise<void> {
   recentUsage.value = await listRecentGatewayUsage(7);
   monthly.value = await gatewayMonthlySummary(6);
   modelRank.value = await usageByModel(30, 10);
+  tokenSyncError.value = (await getSetting("token_sync_error").catch(() => null)) ?? "";
 }
 
 function exportCsv(): void {
@@ -215,6 +218,9 @@ onMounted(loadUsage);
         </button>
       </div>
       <p class="hint">{{ t("dashboard.historyUtcHint") }}</p>
+      <p v-if="tokenSyncError" class="hint warn">
+        {{ t("dashboard.tokenSyncBlocked", { error: tokenSyncError }) }}
+      </p>
       <div v-if="recentUsage.length === 0" class="empty-tip">{{ t("dashboard.noUsage") }}</div>
       <table v-else class="usage-table">
         <thead>
@@ -230,7 +236,10 @@ onMounted(loadUsage);
         </thead>
         <tbody>
           <tr v-for="u in recentUsage" :key="`${u.account_id}-${u.date}`">
-            <td>{{ u.date }} <span class="utc-tag">UTC</span></td>
+            <td>
+              {{ u.date }}
+              <span class="utc-tag">{{ u.source === "local" ? t("dashboard.localDay") : "UTC" }}</span>
+            </td>
             <td>{{ u.account_name }}</td>
             <td>{{ fmtTok(u.input_tokens) }}</td>
             <td>{{ fmtTok(u.output_tokens) }}</td>
@@ -354,6 +363,12 @@ onMounted(loadUsage);
   font-size: 12px;
   margin: 6px 0 0;
   line-height: 1.7;
+}
+.hint.warn {
+  color: var(--c-warn);
+  border-left: 2px solid var(--c-warn);
+  padding-left: 8px;
+  white-space: pre-wrap;
 }
 .empty-tip {
   color: var(--c-text-faint);

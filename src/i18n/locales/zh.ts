@@ -77,10 +77,12 @@ export default {
     usageAuto:
       "token 来源：本地统一代理（把调用地址指向 127.0.0.1:8899）或从网关同步逐日用量（自定义 API 里打开「Token 用量同步」）。未碰过代理、也没配同步的账户只由余额差值记金额，token 与命中率为空。金额按本地自然日归属（余额规则里带预算窗口累计消耗的账户取该口径）；token 沿用网关的日界 —— 部分网关按 UTC 日分桶，会与本地日期错开一个时区偏移。",
     recent7: "最近 7 天记录",
-    recent7Utc: "最近 7 天记录（网关 UTC）",
+    recent7Utc: "最近 7 天记录（网关 UTC / 本地兜底）",
     historyUtcHint:
-      "只显示已结束的网关 UTC 日；当前 UTC 日还没有结束，不进入历史。实时余额与今日花费见上方。",
-    utcDate: "日期（UTC）",
+      "优先显示已结束的网关 UTC 日；网关逐日接口不可用时，用本地预算日金额兜底（token 为 0）。实时余额与今日花费见上方。",
+    tokenSyncBlocked:
+      "网关逐日接口不可用：{error}。历史金额已用本地预算日兜底；token 历史仍为空，需要网关给 API Key 开放 /user/daily/activity 权限。",
+    utcDate: "日期",
     realtimeTitle: "实时（本地日）",
     localDay: "本地日",
     totalBalance: "总余额",
@@ -89,12 +91,12 @@ export default {
     realtimeHint:
       "余额和今日花费来自实时采集；今日花费按本地自然日统计。历史 token 与费用在下方按网关 UTC 日显示。",
     noUsage: "暂无用量记录",
-    monthlyTitle: "月度账单（UTC）",
+    monthlyTitle: "月度账单（网关 UTC / 本地兜底）",
     monthlyCost: "费用",
     monthlyTokens: "Tokens",
     monthlyDays: "计费天数",
-    heatmapTitle: "用量热力图（近 {months} 个月，UTC）",
-    heatmapHint: "每格一个已结束的网关 UTC 日，颜色越深表示当天消耗越多",
+    heatmapTitle: "用量热力图（近 {months} 个月，网关 UTC / 本地兜底）",
+    heatmapHint: "优先按已结束的网关 UTC 日；缺失日期用本地日金额兜底，token 为 0",
     heatmapLess: "少",
     heatmapMore: "多",
     heatmapTokens: "Token 用量",

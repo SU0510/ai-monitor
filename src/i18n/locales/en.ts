@@ -77,10 +77,12 @@ export default {
     usageAuto:
       "Tokens come from the local proxy (point your calls to 127.0.0.1:8899) or from the gateway's daily usage (enable \"Token usage sync\" in the custom API form). Accounts that never used the proxy and have no sync configured only get amounts from the balance delta, so their tokens and hit rate stay empty. Amounts are attributed to local calendar days (via the budget-window spend counter when the balance rule exposes one); tokens keep the gateway's own day boundary — some gateways bucket by UTC day, which is offset from your local date by a timezone.",
     recent7: "Last 7 days",
-    recent7Utc: "Last 7 days (gateway UTC)",
+    recent7Utc: "Last 7 days (gateway UTC / local fallback)",
     historyUtcHint:
-      "Completed gateway UTC days only; the current UTC day is not treated as history. Live balance and local-day spend are above.",
-    utcDate: "Date (UTC)",
+      "Completed gateway UTC days when available; dates missing from the gateway use local budget-day cost as a fallback (tokens are 0). Live balance and local-day spend are above.",
+    tokenSyncBlocked:
+      "Gateway daily endpoint unavailable: {error}. History cost falls back to local budget days; token history is still empty until the gateway allows this API key to call /user/daily/activity.",
+    utcDate: "Date",
     realtimeTitle: "Live (local day)",
     localDay: "Local day",
     totalBalance: "Total balance",
@@ -89,12 +91,12 @@ export default {
     realtimeHint:
       "Balance and today's spend come from live collection; today's spend uses the local calendar day. Token and cost history below uses the gateway's UTC day.",
     noUsage: "No usage records",
-    monthlyTitle: "Monthly bills (UTC)",
+    monthlyTitle: "Monthly bills (gateway UTC / local fallback)",
     monthlyCost: "Cost",
     monthlyTokens: "Tokens",
     monthlyDays: "Billed days",
-    heatmapTitle: "Usage heatmap (last {months} months, UTC)",
-    heatmapHint: "One square per completed gateway UTC day; deeper green means more spend that day",
+    heatmapTitle: "Usage heatmap (last {months} months, gateway UTC / local fallback)",
+    heatmapHint: "Completed gateway UTC days when available; missing dates use local-day cost with 0 tokens",
     heatmapLess: "Less",
     heatmapMore: "More",
     heatmapTokens: "Tokens",
