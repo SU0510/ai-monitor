@@ -288,14 +288,36 @@ fn start_rotation(app: &AppHandle, frames: Vec<String>, rotate_secs: u64) {
     });
 }
 
-/// 打开面板：面板与岛同屏会互相压住，所以同步逻辑会把岛收起来
+/// 打开面板：面板与岛同屏会互相压住，所以同步逻辑会把岛收起来。
+///
+/// 本应用是 Accessory（LSUIElement）菜单栏应用，`show()` 只能把窗口标成可见，
+/// 不会自动激活进程。窗口因此会出现在其他应用后面；用户再从菜单点一次时才因
+/// 进程被激活而真正到前台。这里显式激活一次，保证第一次点击就能看到面板。
 fn show_dashboard(app: &AppHandle) {
+    activate_app();
+
     if let Some(w) = app.get_webview_window("dashboard") {
         let _ = w.show();
+        // show 之后再激活一次：部分 macOS 版本会先按旧的前台应用窗口层级摆放
+        activate_app();
         let _ = w.set_focus();
     }
     sync_island(app);
 }
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn activate_app() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        app.activateIgnoringOtherApps(true);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn activate_app() {}
 
 /// 打开面板（托盘菜单 / 岛上的「⤢」按钮）。显隐与岛的状态在 Rust 侧一次同步好
 #[tauri::command]

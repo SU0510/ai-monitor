@@ -627,23 +627,44 @@ export interface RecentGatewayUsageRow {
   cost: number;
   account_name: string;
   provider_id: string;
+  /** gateway = 网关原始 UTC 日；local = 网关不可用时用本地预算日金额兜底 */
+  source: "gateway" | "local";
 }
 
 /**
- * 最近 N 个“已结束”的 UTC 日（不含当前 UTC 日）。
- * 当前 UTC 日还没过完，放在历史表里会被当成完整一天，所以从历史区排除。
+ * 最近 N 个“已结束”的历史日。
+ *
+ * 优先用网关原始 UTC 日；若网关逐日接口不可用（例如虚拟 key 没有
+ * /user/daily/activity 权限），用本地 daily_usage 的金额补上缺失的日期。
+ * 兜底行的 token 恒为 0、日期为本地日，UI 会标注来源。
  */
 export async function listRecentGatewayUsage(days = 7): Promise<RecentGatewayUsageRow[]> {
   const d = getDb();
   return d.select<RecentGatewayUsageRow[]>(
-    `SELECT g.account_id, g.gateway_date AS date,
-            g.input_tokens, g.output_tokens, g.cache_hit_tokens,
-            g.spend AS cost, a.name AS account_name, a.provider_id
-     FROM gateway_daily_usage g
-     INNER JOIN accounts a ON g.account_id = a.id
-     WHERE g.gateway_date >= date('now', $1)
-       AND g.gateway_date < date('now')
-     ORDER BY g.gateway_date DESC, g.account_id ASC`,
+    `WITH gateway AS (
+       SELECT g.account_id, g.gateway_date AS date,
+              g.input_tokens, g.output_tokens, g.cache_hit_tokens,
+              g.spend AS cost, 'gateway' AS source
+       FROM gateway_daily_usage g
+       WHERE g.gateway_date >= date('now', $1)
+         AND g.gateway_date < date('now')
+     ), local_rows AS (
+       SELECT u.account_id, u.date,
+              0 AS input_tokens, 0 AS output_tokens, 0 AS cache_hit_tokens,
+              u.cost, 'local' AS source
+       FROM daily_usage u
+       WHERE u.date >= date('now', 'localtime', $1)
+         AND u.date < date('now', 'localtime')
+         AND NOT EXISTS (
+           SELECT 1 FROM gateway_daily_usage g
+           WHERE g.account_id = u.account_id AND g.gateway_date = u.date
+         )
+     )
+     SELECT m.account_id, m.date, m.input_tokens, m.output_tokens, m.cache_hit_tokens,
+            m.cost, a.name AS account_name, a.provider_id, m.source
+     FROM (SELECT * FROM gateway UNION ALL SELECT * FROM local_rows) m
+     INNER JOIN accounts a ON m.account_id = a.id
+     ORDER BY m.date DESC, m.account_id ASC`,
     [`-${days} days`]
   );
 }
@@ -679,22 +700,42 @@ export async function dailyTotals(months = 6): Promise<DailyTotalRow[]> {
   );
 }
 
-/** 热力图用的网关 UTC 日合计；只统计已结束的 UTC 日。 */
+/**
+ * 热力图用的日合计：网关 UTC 日优先，网关不可用时用本地预算日金额补齐。
+ * 兜底行的 token 恒为 0；只统计已结束的日（本地日以本机 0 点为准）。
+ */
 export async function gatewayDailyTotals(months = 6): Promise<DailyTotalRow[]> {
   const d = getDb();
   return d.select<DailyTotalRow[]>(
-    `SELECT gateway_date AS date,
-            COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
+    `WITH merged AS (
+       SELECT gateway_date AS date,
+              input_tokens + output_tokens AS tokens,
+              input_tokens, cache_hit_tokens, spend AS cost,
+              0 AS cost_estimated, account_id
+       FROM gateway_daily_usage
+       WHERE gateway_date >= date('now', $1)
+         AND gateway_date < date('now')
+       UNION ALL
+       SELECT u.date, 0 AS tokens, 0 AS input_tokens, 0 AS cache_hit_tokens,
+              u.cost, u.cost_estimated, u.account_id
+       FROM daily_usage u
+       WHERE u.date >= date('now', 'localtime', $1)
+         AND u.date < date('now', 'localtime')
+         AND NOT EXISTS (
+           SELECT 1 FROM gateway_daily_usage g
+           WHERE g.account_id = u.account_id AND g.gateway_date = u.date
+         )
+     )
+     SELECT date,
+            COALESCE(SUM(tokens), 0) AS tokens,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
-            COALESCE(SUM(spend), 0) AS cost,
-            0 AS cost_estimated,
+            COALESCE(SUM(cost), 0) AS cost,
+            COALESCE(SUM(cost_estimated), 0) AS cost_estimated,
             COUNT(DISTINCT account_id) AS accounts
-     FROM gateway_daily_usage
-     WHERE gateway_date >= date('now', $1)
-       AND gateway_date < date('now')
-     GROUP BY gateway_date
-     ORDER BY gateway_date ASC`,
+     FROM merged
+     GROUP BY date
+     ORDER BY date ASC`,
     [`-${Math.max(1, months) * 31 + 7} days`]
   );
 }
@@ -730,20 +771,38 @@ export async function monthlyUsageSummary(months = 6): Promise<MonthlyUsageRow[]
   );
 }
 
-/** 月度账单的网关 UTC 口径；只统计已结束的 UTC 日。 */
+/**
+ * 月度账单的日历史：网关 UTC 日优先，网关不可用时用本地预算日金额补齐。
+ * 兜底行 token 为 0，费用来自本地 daily_usage。
+ */
 export async function gatewayMonthlySummary(months = 6): Promise<MonthlyUsageRow[]> {
   const d = getDb();
   return d.select<MonthlyUsageRow[]>(
-    `SELECT substr(gateway_date, 1, 7) AS month,
-            COALESCE(SUM(spend), 0) AS cost,
-            0 AS cost_estimated,
+    `WITH merged AS (
+       SELECT gateway_date AS date, spend AS cost, 0 AS cost_estimated,
+              input_tokens, output_tokens, cache_hit_tokens, account_id
+       FROM gateway_daily_usage
+       WHERE gateway_date >= date('now', $1)
+         AND gateway_date < date('now')
+       UNION ALL
+       SELECT u.date, u.cost, u.cost_estimated,
+              0 AS input_tokens, 0 AS output_tokens, 0 AS cache_hit_tokens, u.account_id
+       FROM daily_usage u
+       WHERE u.date >= date('now', 'localtime', $1)
+         AND u.date < date('now', 'localtime')
+         AND NOT EXISTS (
+           SELECT 1 FROM gateway_daily_usage g
+           WHERE g.account_id = u.account_id AND g.gateway_date = u.date
+         )
+     )
+     SELECT substr(date, 1, 7) AS month,
+            COALESCE(SUM(cost), 0) AS cost,
+            COALESCE(SUM(cost_estimated), 0) AS cost_estimated,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
-            COUNT(DISTINCT gateway_date) AS days
-     FROM gateway_daily_usage
-     WHERE gateway_date >= date('now', $1)
-       AND gateway_date < date('now')
+            COUNT(DISTINCT date) AS days
+     FROM merged
      GROUP BY month
      ORDER BY month ASC`,
     [`-${Math.max(1, months) * 30} days`]

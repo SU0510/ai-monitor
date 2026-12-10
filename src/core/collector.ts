@@ -206,6 +206,20 @@ export async function collectAccount(account: AccountRow): Promise<BalanceInfo> 
   return info;
 }
 
+const TOKEN_SYNC_ERROR_KEY = "token_sync_error";
+// null 表示还没读过设置；启动后第一次同步时从库里取，避免重启后旧错误一直挂着。
+let lastTokenSyncError: string | null = null;
+
+async function setTokenSyncError(message: string): Promise<void> {
+  if (lastTokenSyncError === null) {
+    lastTokenSyncError =
+      (await getSetting(TOKEN_SYNC_ERROR_KEY).catch(() => null)) ?? "";
+  }
+  if (message === lastTokenSyncError) return;
+  lastTokenSyncError = message;
+  await setSetting(TOKEN_SYNC_ERROR_KEY, message).catch(() => {});
+}
+
 /**
  * 按配置同步该账户的逐日 token 用量（以及当日消耗金额）。
  * 失败只记日志、不往上抛：token 是补充信息，不能因为它把整轮余额采集算作失败。
@@ -217,6 +231,7 @@ async function syncTokensIfEnabled(account: AccountRow, apiKey: string): Promise
     const r = await syncTokensForAccount(account.id, cfg, apiKey, {
       history: cfg.syncTokenHistory ?? false,
     });
+    await setTokenSyncError("");
     if (r.days > 0) {
       console.info(
         `[token] ${account.name} 同步 ${r.days} 天用量（消耗合计 ${r.cost.toFixed(4)}）`
@@ -224,6 +239,9 @@ async function syncTokensIfEnabled(account: AccountRow, apiKey: string): Promise
     }
   } catch (e) {
     console.error(`token 用量同步失败（${account.name}）`, e);
+    const raw = (e as Error)?.message || String(e);
+    // 只保留可读错误，避免把整段 HTML/堆栈塞进设置表。
+    await setTokenSyncError(raw.replace(/\s+/g, " ").slice(0, 400));
   }
 }
 
